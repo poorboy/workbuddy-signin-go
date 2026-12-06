@@ -28,6 +28,19 @@ func emit(out map[string]any, action string) {
 	if configWarning != "" {
 		out["config_warning"] = configWarning
 	}
+	// 积分余额与最近过期时间是附加展示项，不参与任何成功/失败判定。
+	if len(creditFields) > 0 {
+		merged := make(map[string]any, len(out)+len(creditFields))
+		for k, v := range out {
+			merged[k] = v
+		}
+		for k, v := range creditFields {
+			if _, exists := merged[k]; !exists {
+				merged[k] = v
+			}
+		}
+		out = merged
+	}
 	payload := redactSensitive(dumpJSON(out))
 	result, _ := out["result"].(string)
 	if !strings.HasPrefix(action, "silent") {

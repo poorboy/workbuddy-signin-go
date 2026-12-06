@@ -121,6 +121,10 @@ process.stdin.on('end', () => {
 `
 
 func runAuthHelper(exe string, request map[string]any) (map[string]any, error) {
+	return runAuthHelperWithTimeout(exe, request, authHelperTimeout)
+}
+
+func runAuthHelperWithTimeout(exe string, request map[string]any, limit float64) (map[string]any, error) {
 	payload := map[string]any{"version": 1}
 	for k, v := range request {
 		payload[k] = v
@@ -129,7 +133,7 @@ func runAuthHelper(exe string, request map[string]any) (map[string]any, error) {
 	if err != nil || len(data) > authInputLimit {
 		return nil, newAuthError("INVALID_FORMAT", "")
 	}
-	timeout := math.Min(authHelperTimeout, budgetLeft())
+	timeout := math.Min(limit, budgetLeft())
 	if timeout <= 0 {
 		return nil, newAuthError("HELPER_TIMEOUT", "")
 	}
@@ -260,4 +264,54 @@ func runAuthHelper(exe string, request map[string]any) (map[string]any, error) {
 		return nil, newAuthError("HELPER_PROTOCOL", "")
 	}
 	return reply, nil
+}
+
+// 客户端升级后目录结构可能变化（例如启动器与 Electron 主程序分离），
+// 逐个尝试候选用真实请求验证，只有能正确完成协议/解密的运行时才会被采用。
+// 单候选超时沿用原来的 10 秒，避免旧版客户端在慢机器上被提前判超时。
+const helperAttemptTimeout = authHelperTimeout
+
+func authErrorPriority(reason string) int {
+	switch reason {
+	case "KEY_MISMATCH", "DECRYPT_FAILED":
+		return 5
+	case "RUNTIME_UNAVAILABLE":
+		return 4
+	case "HELPER_TIMEOUT":
+		return 3
+	case "HELPER_PROTOCOL":
+		return 2
+	default:
+		return 1
+	}
+}
+
+// runAuthHelperAcross 返回第一个成功的回复与实际使用的运行时路径。
+// 全部失败时返回信息量最大的那个错误，避免笼统的 HELPER_PROTOCOL 掩盖真实原因。
+func runAuthHelperAcross(request map[string]any) (map[string]any, string, error) {
+	runtimes, err := findWorkbuddyRuntimes()
+	if err != nil {
+		return nil, "", err
+	}
+	var best *authError
+	for _, exe := range runtimes {
+		if budgetLeft() <= 2 {
+			break
+		}
+		reply, e := runAuthHelperWithTimeout(exe, request, helperAttemptTimeout)
+		if e == nil {
+			return reply, exe, nil
+		}
+		ae, ok := e.(*authError)
+		if !ok {
+			ae = newAuthError("RUNTIME_UNAVAILABLE", "")
+		}
+		if best == nil || authErrorPriority(ae.reason) > authErrorPriority(best.reason) {
+			best = ae
+		}
+	}
+	if best != nil {
+		return nil, "", best
+	}
+	return nil, "", newAuthError("RUNTIME_NOT_FOUND", "")
 }

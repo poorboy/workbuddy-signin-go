@@ -22,6 +22,9 @@ var prettyFields = []prettyField{
 	{"step", "步骤"},
 	{"http", "HTTP 状态"},
 	{"credit", "本次积分"},
+	{"available_credits_text", "可用积分"},
+	{"credits_expire_at", "最近过期"},
+	{"credits_expire_amount", "过期积分"},
 	{"today_credit", "今日积分"},
 	{"streak_days", "连续签到"},
 	{"total_credits", "累计积分"},
@@ -97,6 +100,9 @@ func renderPretty(out map[string]any) string {
 	if report == "None" {
 		report = ""
 	}
+	if result == "None" {
+		result = ""
+	}
 
 	mark := "[OK]"
 	if attentionResults[result] {
@@ -141,6 +147,8 @@ func renderPretty(out map[string]any) string {
 func prettyRows(out map[string]any) [][2]string {
 	seen := map[string]bool{
 		"result": true, "report": true,
+		// 积分的原始数值/天数已在上面几行里展示成人话，不再重复一行。
+		"available_credits": true, "credits_expire_days": true,
 	}
 	rows := make([][2]string, 0, len(out))
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -395,11 +396,7 @@ func resolveSession(session any) (map[string]any, error) {
 		return nil, err
 	}
 	if kind != "plaintext" {
-		exe, err := findWorkbuddyRuntime()
-		if err != nil {
-			return nil, err
-		}
-		reply, err := runAuthHelper(exe, map[string]any{"operation": "decrypt", "value": token})
+		reply, _, err := runAuthHelperAcross(map[string]any{"operation": "decrypt", "value": token})
 		if err != nil {
 			return nil, err
 		}
@@ -435,11 +432,7 @@ func runDoctor(session any) (map[string]any, error) {
 		"report": "本地凭据格式有效；未验证服务端登录状态", "online_checked": false,
 	}
 	if kind == "sym-v1" {
-		exe, err := findWorkbuddyRuntime()
-		if err != nil {
-			return nil, err
-		}
-		probe, err := runAuthHelper(exe, map[string]any{"operation": "probe"})
+		probe, exe, err := runAuthHelperAcross(map[string]any{"operation": "probe"})
 		if err != nil {
 			return nil, err
 		}
@@ -500,42 +493,331 @@ func macRuntime(bundle string) string {
 	return filepath.Join(bundle, "Contents", "MacOS", name)
 }
 
-func findWorkbuddyRuntime() (string, error) {
-	if override := os.Getenv("WORKBUDDY_EXE"); override != "" {
-		path := absolute(override)
-		if !fileExists(path) || !isExecutable(path) {
-			return "", newAuthError("INVALID_RUNTIME_PATH", "")
-		}
-		return path, nil
+// 5.12 起客户端改为版本化布局：根目录的 WorkBuddy.exe 只是启动器，真正的
+// Electron 主程序在 versions/<版本>/WorkBuddy-app.exe。启动器在
+// ELECTRON_RUN_AS_NODE 下不执行 -e 脚本，只打印 activation-log 并拉起子进程，
+// 会让助手协议解析失败（HELPER_PROTOCOL）。因此以 resources/app.asar 判定
+// 「完整 Electron 运行时」，并按激活版本排序候选，逐个验证后再使用。
+
+const maxRuntimeCandidates = 5
+
+var runtimeVersionRe = regexp.MustCompile(`^\d+(?:\.\d+){1,3}$`)
+
+func parseVersion(s string) ([]int, bool) {
+	if !runtimeVersionRe.MatchString(s) {
+		return nil, false
 	}
+	parts := strings.Split(s, ".")
+	out := make([]int, len(parts))
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+func compareVersion(a, b []int) int {
+	n := len(a)
+	if len(b) > n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		x, y := 0, 0
+		if i < len(a) {
+			x = a[i]
+		}
+		if i < len(b) {
+			y = b[i]
+		}
+		if x > y {
+			return 1
+		}
+		if x < y {
+			return -1
+		}
+	}
+	return 0
+}
+
+// activationVersion 从 activation.record 取第一个形如 x.y.z 的行。
+func activationVersion(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "activation.record"))
+	if err != nil || len(data) > 4096 {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		v := strings.TrimSpace(line)
+		if _, ok := parseVersion(v); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func blockedVersion(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, ".blocked-version"))
+	if err != nil || len(data) > 256 {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// runtimeHasAsar 判断 exe 属于完整 Electron 应用，而非启动器。
+func runtimeHasAsar(exe string) bool {
+	if exe == "" {
+		return false
+	}
+	dir := filepath.Dir(exe)
+	for _, rel := range []string{
+		filepath.Join("resources", "app.asar"),
+		filepath.Join("..", "Resources", "app.asar"),
+	} {
+		if fileExists(filepath.Join(dir, rel)) {
+			return true
+		}
+	}
+	return false
+}
+
+// findRuntimeExe 在版本目录里定位 Electron 主程序，排除更新/修复等辅助程序。
+func findRuntimeExe(dir string) string {
+	names := []string{"WorkBuddy-app.exe", "WorkBuddy.exe"}
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			lower := strings.ToLower(name)
+			ext := strings.ToLower(filepath.Ext(name))
+			if ext != "" && ext != ".exe" {
+				continue
+			}
+			if strings.Contains(lower, "update") || strings.Contains(lower, "uninstall") ||
+				strings.Contains(lower, "repair") || strings.Contains(lower, "setup") ||
+				strings.Contains(lower, "crash") || strings.Contains(lower, "handler") {
+				continue
+			}
+			if !strings.HasSuffix(lower, "-app.exe") && !strings.EqualFold(name, "workbuddy") {
+				continue
+			}
+			dup := false
+			for _, n := range names {
+				if strings.EqualFold(n, name) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				names = append(names, name)
+			}
+		}
+	}
+	for _, name := range names {
+		p := filepath.Join(dir, name)
+		if fileExists(p) && isExecutable(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+// versionedRuntimes 扫描 root/versions，按「激活版本 → 未回滚 → 版本号倒序」返回候选。
+func versionedRuntimes(root string) []string {
+	base := filepath.Join(root, "versions")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return nil
+	}
+	active, blocked := activationVersion(root), blockedVersion(root)
+	type candidate struct {
+		exe     string
+		version []int
+		active  bool
+		blocked bool
+	}
+	var items []candidate
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || strings.HasPrefix(name, ".") {
+			continue
+		}
+		v, ok := parseVersion(name)
+		if !ok {
+			continue
+		}
+		dir := filepath.Join(base, name)
+		if !fileExists(filepath.Join(dir, ".versioned-layout-complete.json")) &&
+			!fileExists(filepath.Join(dir, "resources", "app.asar")) {
+			continue
+		}
+		exe := findRuntimeExe(dir)
+		if exe == "" {
+			continue
+		}
+		// 不强制要求 app.asar 的位置：某些安装会把资源解包或放到别处，
+		// 主程序文件名已经足够区分它与更新/修复等辅助程序。
+		items = append(items, candidate{exe, v, name == active, name == blocked})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].active != items[j].active {
+			return items[i].active
+		}
+		if items[i].blocked != items[j].blocked {
+			return !items[i].blocked
+		}
+		return compareVersion(items[i].version, items[j].version) > 0
+	})
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.exe)
+	}
+	return out
+}
+
+// registryInstallRoot 复用注册表探测拿到安装根目录，用于版本化扫描。
+func registryInstallRoot() string {
+	exe := registryRuntime()
+	if exe == "" {
+		return ""
+	}
+	return filepath.Dir(exe)
+}
+
+func runtimeRoots() []string {
 	home := userHome()
-	var candidates []string
+	var roots []string
 	switch runtime.GOOS {
 	case "windows":
 		local := os.Getenv("LOCALAPPDATA")
 		if local == "" {
 			local = filepath.Join(home, "AppData", "Local")
 		}
-		candidates = append(candidates, filepath.Join(local, "Programs", "WorkBuddy", "WorkBuddy.exe"))
+		roots = append(roots, filepath.Join(local, "Programs", "WorkBuddy"))
 		for _, key := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
 			if value := os.Getenv(key); value != "" {
-				candidates = append(candidates, filepath.Join(value, "WorkBuddy", "WorkBuddy.exe"))
+				roots = append(roots, filepath.Join(value, "WorkBuddy"))
 			}
+		}
+		if root := registryInstallRoot(); root != "" {
+			roots = append(roots, root)
 		}
 	case "darwin":
-		for _, root := range []string{"/Applications", filepath.Join(home, "Applications")} {
-			if path := macRuntime(filepath.Join(root, "WorkBuddy.app")); path != "" {
-				candidates = append(candidates, path)
+		for _, base := range []string{"/Applications", filepath.Join(home, "Applications")} {
+			roots = append(roots, filepath.Join(base, "WorkBuddy.app", "Contents"))
+		}
+	}
+	return roots
+}
+
+// collectRuntimeCandidates 按「版本化优先、旧布局兜底」收集候选。
+// preferred 是优先尝试的运行时；legacy 是旧版客户端唯一的入口，
+// 也可能是新版下的启动器——必须保留，否则老版本会直接找不到运行时。
+func collectRuntimeCandidates(roots []string) (preferred, legacy []string) {
+	seen := map[string]bool{}
+	add := func(dst *[]string, p string) {
+		if p == "" {
+			return
+		}
+		p = absolute(p)
+		if !fileExists(p) || !isExecutable(p) {
+			return
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		*dst = append(*dst, p)
+	}
+
+	hasVersioned := make([]bool, len(roots))
+	for i, root := range roots {
+		cands := versionedRuntimes(root)
+		hasVersioned[i] = len(cands) > 0
+		for _, p := range cands {
+			add(&preferred, p)
+		}
+	}
+
+	if runtime.GOOS == "darwin" {
+		for _, base := range []string{"/Applications", filepath.Join(userHome(), "Applications")} {
+			add(&preferred, macRuntime(filepath.Join(base, "WorkBuddy.app")))
+		}
+		return preferred, legacy
+	}
+
+	for i, root := range roots {
+		for _, name := range []string{"WorkBuddy.exe", "WorkBuddy-app.exe"} {
+			p := filepath.Join(root, name)
+			if !fileExists(p) {
+				continue
+			}
+			// 只有确认这个安装根存在版本化布局时，才把没有 app.asar 的
+			// 根目录 exe 当作启动器降级到末尾；旧版安装没有 versions/，
+			// 它依旧是首选，与原实现完全一致。
+			if hasVersioned[i] && !runtimeHasAsar(p) {
+				add(&legacy, p)
+			} else {
+				add(&preferred, p)
 			}
 		}
 	}
-	for _, path := range candidates {
-		if path != "" && fileExists(path) && isExecutable(path) {
-			return absolute(path), nil
+	// 注册表发现的 exe 是原实现的兜底入口，照旧保留。
+	add(&legacy, registryRuntime())
+	return preferred, legacy
+}
+
+// findWorkbuddyRuntimes 返回去重、有序的运行时候选：
+// 显式覆盖 > 版本化主程序 / 旧布局主程序 > 启动器与注册表兜底。
+func findWorkbuddyRuntimes() ([]string, error) {
+	roots := runtimeRoots()
+	var overridePath string
+	if override := os.Getenv("WORKBUDDY_EXE"); override != "" {
+		p := absolute(override)
+		if !fileExists(p) || !isExecutable(p) {
+			return nil, newAuthError("INVALID_RUNTIME_PATH", "")
+		}
+		overridePath = p
+		dir := filepath.Dir(p)
+		if _, ok := parseVersion(filepath.Base(dir)); ok {
+			// p 位于 <安装根>/versions/<版本>/，安装根要再往上退两级。
+			roots = append([]string{filepath.Dir(filepath.Dir(dir))}, roots...)
 		}
 	}
-	if path := registryRuntime(); path != "" {
-		return path, nil
+
+	preferred, legacy := collectRuntimeCandidates(roots)
+	out := make([]string, 0, len(preferred)+len(legacy)+1)
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		p = absolute(p)
+		key := strings.ToLower(p)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, p)
 	}
-	return "", newAuthError("RUNTIME_NOT_FOUND", "")
+	add(overridePath)
+	for _, p := range preferred {
+		add(p)
+	}
+	for _, p := range legacy {
+		add(p)
+	}
+
+	if len(out) == 0 {
+		return nil, newAuthError("RUNTIME_NOT_FOUND", "")
+	}
+	if len(out) > maxRuntimeCandidates {
+		out = out[:maxRuntimeCandidates]
+	}
+	return out, nil
 }

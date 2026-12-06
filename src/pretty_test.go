@@ -75,6 +75,14 @@ func TestPrettyRenderUnknownAndNestedFields(t *testing.T) {
 	}
 }
 
+func TestPrettyRenderMissingResult(t *testing.T) {
+	// status / claim / all 只输出 step 与 body，没有 result；标题不应出现 None。
+	text := renderPretty(map[string]any{"step": "status", "http": 200})
+	if strings.Contains(text, "None") || !strings.HasPrefix(text, "[OK] 执行完成") {
+		t.Fatalf("缺少 result 时的标题异常:\n%s", text)
+	}
+}
+
 func TestOutputStyleArgs(t *testing.T) {
 	noPauseFlag = false
 	defer func() { prettyFlag, jsonFlag, noPauseFlag = false, false, false }()

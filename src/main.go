@@ -203,6 +203,7 @@ func authFailureOutput(err error) map[string]any {
 
 func runAction(action string) int {
 	startBudget(action)
+	creditFields = nil
 	if !contains(knownActions, action) {
 		emit(map[string]any{
 			"result": "ERROR",
@@ -256,6 +257,9 @@ func runAction(action string) int {
 		emit(authFailureOutput(err), action)
 		return 1
 	}
+
+	// 只读查询账号积分余额与最近过期时间；失败不会进入任何结果判定。
+	loadCreditFields(headers, endpoint, resolved)
 
 	switch action {
 	case "auto", "silent":

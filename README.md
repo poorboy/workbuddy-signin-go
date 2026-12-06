@@ -194,6 +194,9 @@ workbuddy-signin.exe auto --json        REM 强制单行 JSON（脚本解析）
 ```text
 [OK] 今日已签过（今日 +100，连续 44 天，累计 4400 积分）  ·  ALREADY
 
+  可用积分  1965.79 积分
+  最近过期  2026-12-07 12:10（约 14 天后）
+  过期积分  70.79 积分
   今日积分  100
   连续签到  44 天
   累计积分  4400
@@ -201,11 +204,15 @@ workbuddy-signin.exe auto --json        REM 强制单行 JSON（脚本解析）
   成长中心  Buddy 旅行中（咖啡馆，约 35 分钟后回）（能量 3，连签 2 天）
 ```
 
+「可用积分」是账号当前还能消费的余额，「累计积分」是签到活动累计发放量，两者含义不同；「最近过期」取所有**还有余额且尚未过期**的积分包里最早到期的那个，已用完和已过期的包不参与。企业账号只显示额度余额，不显示积分包过期时间。这三项查询失败时静默跳过，不会改变签到结果。
+
 重定向到文件或管道时仍是单行 JSON：
 
 ```json
-{"result":"CLAIMED","report":"成功领取 10 积分（连续 3 天，累计 120 积分）","credit":10,"streak_days":3,"total_credits":120,"growth":"...","growth_result":"GROWTH","needs_attention":false}
+{"result":"CLAIMED","report":"成功领取 10 积分（连续 3 天，累计 120 积分）","credit":10,"available_credits":1965.79,"available_credits_text":"1965.79 积分","credits_expire_at":"2026-12-07 12:10（约 14 天后）","credits_expire_days":14,"credits_expire_amount":"70.79 积分","streak_days":3,"total_credits":120,"growth":"...","growth_result":"GROWTH","needs_attention":false}
 ```
+
+积分相关字段：`available_credits`（数值，`-1` 表示企业不限量）、`available_credits_text`（展示文案）、`credits_expire_at`、`credits_expire_days`、`credits_expire_amount`。任何一项取不到时对应字段直接缺席。
 
 `needs_attention=true` 表示需要人工看一眼（失败、认证异常、网络不可达等）。
 
@@ -255,6 +262,12 @@ Endpoint 取凭据里的 `auth.endpoint`，缺省为 `https://copilot.tencent.co
 
 - `POST /v2/billing/meter/checkin-activity-status`：查询今天是否已签。
 - `POST /v2/billing/meter/daily-checkin`：领取签到积分。
+
+积分余额（只读，仅用于附加展示）：
+
+- 个人账号：`POST /billing/meter/get-user-resource-summary` 取可用余额；`POST /billing/meter/get-user-resource-free-packages` 与 `...paid-packages` 取各积分包的到期时间。
+- 企业账号：`POST /v2/billing/meter/get-enterprise-user-usage` 取企业额度余额（`limit_num - used_num`，`-1` 为不限量）。
+- 过期时间优先取 `DeductionEndTime`，其次 `ExpiredTime` / `CycleEndTime`；跳过余额为零、已过期及 slice 类型的资源。
 
 成长中心（`/v2/activity/growth`）依次处理：
 
