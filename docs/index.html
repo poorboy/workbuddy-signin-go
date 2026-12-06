@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>workbuddy-signin · WorkBuddy 自动签到 CLI（Go）</title>
+<meta name="description" content="WorkBuddy 每日签到与成长中心命令行工具。单个静态可执行文件，跨 Windows / macOS / Linux，无需 Python 环境。">
+<meta name="theme-color" content="#0b0f14">
+<meta property="og:type" content="website">
+<meta property="og:title" content="workbuddy-signin · WorkBuddy 自动签到 CLI">
+<meta property="og:description" content="单个静态可执行文件，自动完成 WorkBuddy 每日签到与成长中心任务。">
+<meta property="og:url" content="https://poorboy.github.io/workbuddy-signin-go/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9C%85%3C/text%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0a0e13; --bg-2:#0e141c; --card:#111a23; --card-2:#0f1720;
+    --line:#1e2b38; --line-2:#2a3a49;
+    --text:#e8eef4; --muted:#93a1b0; --muted-2:#6b7a89;
+    --green:#43d17c; --green-dim:#2ea866; --blue:#5aa9ff; --amber:#f0b429;
+    --radius:16px; --maxw:1080px;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:var(--bg);color:var(--text);font-family:var(--font);
+    line-height:1.6;-webkit-font-smoothing:antialiased;
+    background-image:
+      radial-gradient(900px 500px at 80% -10%, rgba(67,209,124,.12), transparent 60%),
+      radial-gradient(700px 500px at 10% 0%, rgba(90,169,255,.10), transparent 55%);
+    background-repeat:no-repeat;
+  }
+  a{color:var(--blue);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 22px}
+  .mono{font-family:var(--mono)}
+
+  /* nav */
+  .nav{position:sticky;top:0;z-index:20;backdrop-filter:blur(12px);
+    background:rgba(10,14,19,.72);border-bottom:1px solid var(--line)}
+  .nav .wrap{display:flex;align-items:center;justify-content:space-between;height:60px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.2px}
+  .brand .dot{width:11px;height:11px;border-radius:50%;background:var(--green);
+    box-shadow:0 0 14px var(--green)}
+  .brand .prompt{color:var(--green);font-family:var(--mono)}
+  .nav-links{display:flex;gap:22px;align-items:center;font-size:14.5px}
+  .nav-links a{color:var(--muted)}
+  .nav-links a:hover{color:var(--text);text-decoration:none}
+  @media (max-width:640px){.nav-links a:not(.gh){display:none}}
+
+  /* hero */
+  .hero{padding:74px 0 40px}
+  .hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:center}
+  @media (max-width:860px){.hero-grid{grid-template-columns:1fr;gap:28px}}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--green);
+    border:1px solid rgba(67,209,124,.35);background:rgba(67,209,124,.08);
+    padding:5px 12px;border-radius:999px;margin-bottom:18px}
+  h1{font-size:clamp(2rem,5vw,3.15rem);line-height:1.12;margin:0 0 16px;letter-spacing:-.5px}
+  h1 .accent{color:var(--green)}
+  .lede{font-size:clamp(1rem,2.2vw,1.18rem);color:var(--muted);margin:0 0 26px;max-width:38ch}
+  .cta{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:22px}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:12px 20px;border-radius:12px;
+    font-weight:600;font-size:15px;border:1px solid var(--line-2);transition:.18s ease;
+    color:var(--text);background:var(--card)}
+  .btn:hover{text-decoration:none;transform:translateY(-1px);border-color:#3a4f63}
+  .btn.primary{background:linear-gradient(180deg,var(--green),var(--green-dim));color:#04140a;
+    border-color:transparent;box-shadow:0 8px 26px rgba(67,209,124,.28)}
+  .btn.primary:hover{box-shadow:0 10px 32px rgba(67,209,124,.4)}
+  .badges{display:flex;flex-wrap:wrap;gap:8px;font-size:12.5px;color:var(--muted)}
+  .badge{border:1px solid var(--line);background:var(--card-2);border-radius:8px;padding:4px 10px}
+  .badge b{color:var(--text)}
+
+  /* terminal */
+  .term{background:linear-gradient(180deg,#0c131b,#0a1017);border:1px solid var(--line);
+    border-radius:var(--radius);overflow:hidden;box-shadow:0 30px 70px rgba(0,0,0,.5)}
+  .term-bar{display:flex;align-items:center;gap:7px;padding:11px 14px;border-bottom:1px solid var(--line);
+    background:#0b121a}
+  .term-bar i{width:11px;height:11px;border-radius:50%;display:inline-block}
+  .term-bar i:nth-child(1){background:#ff5f57}.term-bar i:nth-child(2){background:#febc2e}
+  .term-bar i:nth-child(3){background:#28c840}
+  .term-bar span{margin-left:8px;font-size:12px;color:var(--muted-2);font-family:var(--mono)}
+  .term pre{margin:0;padding:18px 18px 20px;overflow-x:auto;font-family:var(--mono);
+    font-size:13px;line-height:1.65;color:#c9d6e2}
+  .term .p{color:var(--green)}
+  .term .ok{color:var(--green)}
+  .term .k{color:var(--muted)}
+  .term .v{color:#dfeaf4}
+  .term .tag{color:var(--amber)}
+
+  /* sections */
+  section{padding:54px 0}
+  .sec-head{text-align:center;margin-bottom:38px}
+  .sec-tag{font-family:var(--mono);font-size:12.5px;letter-spacing:2px;text-transform:uppercase;
+    color:var(--green);margin-bottom:10px}
+  h2{font-size:clamp(1.5rem,3.4vw,2.1rem);margin:0 0 10px;letter-spacing:-.3px}
+  .sec-sub{color:var(--muted);margin:0 auto;max-width:52ch}
+
+  .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+  .card{background:linear-gradient(180deg,var(--card),var(--card-2));border:1px solid var(--line);
+    border-radius:var(--radius);padding:22px;transition:.18s ease}
+  .card:hover{border-color:var(--line-2);transform:translateY(-2px)}
+  .card .ico{font-size:22px;margin-bottom:12px;display:block}
+  .card h3{margin:0 0 7px;font-size:16.5px}
+  .card p{margin:0;color:var(--muted);font-size:14.5px}
+
+  /* download */
+  .dl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .dl{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:20px;display:flex;flex-direction:column;gap:4px;transition:.18s ease}
+  .dl:hover{border-color:var(--line-2);transform:translateY(-2px);text-decoration:none}
+  .dl .os{font-size:17px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:9px}
+  .dl .arch{font-family:var(--mono);font-size:12.5px;color:var(--muted-2)}
+  .dl .go{margin-top:12px;font-size:14px;color:var(--green);font-weight:600}
+  .dl .go::after{content:" →"}
+  .dl-note{text-align:center;color:var(--muted);font-size:14px;margin-top:22px}
+
+  /* usage */
+  .code{background:#0a1017;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin:0 0 18px}
+  .code .hd{display:flex;justify-content:space-between;align-items:center;padding:9px 14px;
+    border-bottom:1px solid var(--line);font-size:12.5px;color:var(--muted-2);font-family:var(--mono)}
+  .copy{background:transparent;border:1px solid var(--line);color:var(--muted);border-radius:7px;
+    padding:3px 9px;font-size:12px;cursor:pointer;font-family:var(--mono);transition:.15s}
+  .copy:hover{color:var(--text);border-color:var(--line-2)}
+  .code pre{margin:0;padding:16px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.7;color:#c9d6e2}
+  .code .c{color:var(--muted-2)}
+  .code .p{color:var(--green)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media (max-width:760px){.two{grid-template-columns:1fr}}
+
+  footer{border-top:1px solid var(--line);margin-top:30px;padding:34px 0 50px;color:var(--muted-2);font-size:14px}
+  footer .row{display:flex;flex-wrap:wrap;gap:8px 22px;justify-content:space-between;align-items:center}
+  footer a{color:var(--muted)}
+  .disc{color:var(--muted-2);font-size:13px;margin-top:14px;max-width:70ch}
+  .fade{animation:fade .7s ease both}
+  @keyframes fade{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><span class="dot"></span><span class="prompt">$</span> workbuddy-signin</a>
+    <div class="nav-links">
+      <a href="#features">功能</a>
+      <a href="#download">下载</a>
+      <a href="#usage">用法</a>
+      <a class="gh" href="https://github.com/poorboy/workbuddy-signin-go" target="_blank" rel="noopener">GitHub ↗</a>
+    </div>
+  </div>
+</nav>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="fade">
+        <span class="eyebrow">● WorkBuddy 每日签到 · Go 版</span>
+        <h1>一条命令，<br>把<span class="accent">签到</span>交给它。</h1>
+        <p class="lede">WorkBuddy 自动签到与成长中心命令行工具。单个静态可执行文件，跨 Windows / macOS / Linux，无需 Python 环境。</p>
+        <div class="cta">
+          <a class="btn primary" href="#download">下载安装</a>
+          <a class="btn" href="https://github.com/poorboy/workbuddy-signin-go" target="_blank" rel="noopener">View on GitHub</a>
+        </div>
+        <div class="badges">
+          <span class="badge"><b>Go</b> 标准库</span>
+          <span class="badge"><b>7</b> 平台</span>
+          <span class="badge"><b>CGO=0</b> 静态编译</span>
+          <span class="badge"><b>MIT</b> 许可</span>
+        </div>
+      </div>
+
+      <div class="term fade">
+        <div class="term-bar"><i></i><i></i><i></i><span>workbuddy-signin.exe auto</span></div>
+        <pre><span class="p">$</span> workbuddy-signin.exe auto
+<span class="ok">[OK]</span> 今日已签过（今日 +100，连续 44 天，累计 4400 积分）  ·  <span class="tag">ALREADY</span>
+
+  <span class="k">可用积分</span>  <span class="v">1965.79 积分</span>
+  <span class="k">最近过期</span>  <span class="v">2026-12-07 12:10（约 14 天后）</span>
+  <span class="k">过期积分</span>  <span class="v">70.79 积分</span>
+  <span class="k">今日积分</span>  <span class="v">100</span>
+  <span class="k">连续签到</span>  <span class="v">44 天</span>
+  <span class="k">累计积分</span>  <span class="v">4400</span>
+  <span class="k">成长中心</span>  <span class="v">Buddy 旅行中（咖啡馆）</span></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-tag">Features</div>
+        <h2>为「省心」而写</h2>
+        <p class="sec-sub">只做签到这一件事，做到稳定、可无人值守、可脚本解析。</p>
+      </div>
+      <div class="features">
+        <div class="card"><span class="ico">📦</span><h3>单文件 · 零依赖</h3><p>纯 Go 标准库实现，静态编译，下载即用，无需 Python 或运行时。</p></div>
+        <div class="card"><span class="ico">🖥️</span><h3>全平台</h3><p>Windows / macOS / Linux，覆盖 amd64、arm64 及 linux-armv7。</p></div>
+        <div class="card"><span class="ico">✅</span><h3>签到 + 成长中心</h3><p>每日签到、Buddy 旅行、能量与连续签到一并处理。</p></div>
+        <div class="card"><span class="ico">🎨</span><h3>终端美化 / JSON</h3><p>控制台显示中文分块；管道或重定向自动输出单行 JSON，便于解析。</p></div>
+        <div class="card"><span class="ico">⏰</span><h3>无人值守</h3><p><span class="mono">silent</span> / <span class="mono">silent-poll</span> 适合计划任务，执行完立即退出。</p></div>
+        <div class="card"><span class="ico">💳</span><h3>积分一目了然</h3><p>附带展示可用积分、最近过期时间与过期积分，失败也不影响签到结果。</p></div>
+        <div class="card"><span class="ico">🔐</span><h3>只读凭据</h3><p>仅读取本机客户端已有登录凭据，不修改、不上传，输出前脱敏。</p></div>
+        <div class="card"><span class="ico">🔄</span><h3>跟随新版客户端</h3><p>自动适配 5.12+ 版本化运行时布局，逐候选验证后使用。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-tag">Download</div>
+        <h2>选择你的平台</h2>
+        <p class="sec-sub">均为压缩包，内含可执行文件、README 与 LICENSE。校验和见 Releases 中的 SHA256SUMS.txt。</p>
+      </div>
+      <div class="dl-grid">
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">🪟 Windows</span><span class="arch">x64 · amd64</span><span class="go">下载 .zip</span></a>
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">🪟 Windows</span><span class="arch">ARM64 · arm64</span><span class="go">下载 .zip</span></a>
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">🍎 macOS</span><span class="arch">Intel · amd64</span><span class="go">下载 .tar.gz</span></a>
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">🍎 macOS</span><span class="arch">Apple Silicon · arm64</span><span class="go">下载 .tar.gz</span></a>
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">🐧 Linux</span><span class="arch">x64 · amd64</span><span class="go">下载 .tar.gz</span></a>
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">🐧 Linux</span><span class="arch">ARM64 · arm64</span><span class="go">下载 .tar.gz</span></a>
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">🐧 Linux</span><span class="arch">ARMv7 · arm</span><span class="go">下载 .tar.gz</span></a>
+        <a class="dl" href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">
+          <span class="os">📚 全部产物</span><span class="arch">SHA256SUMS · BUILD-INFO</span><span class="go">前往 Releases</span></a>
+      </div>
+      <p class="dl-note">macOS / Linux 解压后如无执行权限：<span class="mono">chmod +x workbuddy-signin</span></p>
+    </div>
+  </section>
+
+  <section id="usage">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-tag">Quick Start</div>
+        <h2>三步上手</h2>
+        <p class="sec-sub">先 <span class="mono">doctor</span> 检查本地凭据，再签到；定时任务用 <span class="mono">silent</span>。</p>
+      </div>
+      <div class="two">
+        <div>
+          <div class="code">
+            <div class="hd"><span>Windows (PowerShell / CMD)</span><button class="copy" data-copy="workbuddy-signin.exe doctor&#10;workbuddy-signin.exe auto&#10;workbuddy-signin.exe silent">复制</button></div>
+            <pre><span class="c"># 检查本地凭据</span>
+<span class="p">&gt;</span> workbuddy-signin.exe doctor
+
+<span class="c"># 签到 + 成长中心（有交互暂停）</span>
+<span class="p">&gt;</span> workbuddy-signin.exe auto
+
+<span class="c"># 静默执行，适合计划任务</span>
+<span class="p">&gt;</span> workbuddy-signin.exe silent</pre>
+          </div>
+        </div>
+        <div>
+          <div class="code">
+            <div class="hd"><span>macOS / Linux</span><button class="copy" data-copy="chmod +x ./workbuddy-signin&#10;./workbuddy-signin doctor&#10;./workbuddy-signin auto&#10;./workbuddy-signin silent">复制</button></div>
+            <pre><span class="c"># 赋予执行权限</span>
+<span class="p">$</span> chmod +x ./workbuddy-signin
+
+<span class="c"># 检查本地凭据</span>
+<span class="p">$</span> ./workbuddy-signin doctor
+
+<span class="c"># 签到 + 成长中心</span>
+<span class="p">$</span> ./workbuddy-signin auto
+
+<span class="c"># 静默执行，适合 cron</span>
+<span class="p">$</span> ./workbuddy-signin silent</pre>
+          </div>
+        </div>
+      </div>
+      <div class="code">
+        <div class="hd"><span>常用参数</span><button class="copy" data-copy="--no-pause   执行完立即退出&#10;--json       强制单行 JSON&#10;--pretty     强制终端美化输出">复制</button></div>
+        <pre><span class="k">--no-pause</span>   执行完立即退出（计划任务友好）
+<span class="k">--json</span>       强制单行 JSON（脚本解析）
+<span class="k">--pretty</span>     强制终端美化输出</pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="row">
+      <div>workbuddy-signin · <a href="https://github.com/poorboy/workbuddy-signin-go" target="_blank" rel="noopener">GitHub</a> · <a href="https://github.com/poorboy/workbuddy-signin-go/releases/latest" target="_blank" rel="noopener">Releases</a> · MIT License</div>
+      <div>基于 <a href="https://github.com/135790135790a/WorkBuddy-" target="_blank" rel="noopener">135790135790a/WorkBuddy-</a> 的 Go 重写</div>
+    </div>
+    <p class="disc">非官方工具，与腾讯 / WorkBuddy 官方无关。签到接口来自对桌面端的逆向分析，可能随客户端更新失效，使用风险自负。</p>
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll('.copy').forEach(function(b){
+    b.addEventListener('click', function(){
+      var t=b.getAttribute('data-copy');
+      var done=function(){var o=b.textContent;b.textContent='已复制';setTimeout(function(){b.textContent=o;},1200);};
+      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,function(){});}
+      else{var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');done();}catch(e){}document.body.removeChild(ta);}
+    });
+  });
+</script>
+</body>
+</html>
