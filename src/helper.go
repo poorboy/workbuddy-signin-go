@@ -5,8 +5,8 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
-	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -125,6 +125,11 @@ func runAuthHelper(exe string, request map[string]any) (map[string]any, error) {
 }
 
 func runAuthHelperWithTimeout(exe string, request map[string]any, limit float64) (map[string]any, error) {
+	return runHelperWithArgs(exe, []string{"-e", authHelperJS}, request, limit)
+}
+
+// runHelperWithArgs 是助手协议的唯一实现；args 单独传入便于测试注入模拟运行时。
+func runHelperWithArgs(exe string, args []string, request map[string]any, limit float64) (map[string]any, error) {
 	payload := map[string]any{"version": 1}
 	for k, v := range request {
 		payload[k] = v
@@ -153,7 +158,7 @@ func runAuthHelperWithTimeout(exe string, request map[string]any, limit float64)
 	}
 	env = append(env, "ELECTRON_RUN_AS_NODE=1")
 
-	cmd := exec.Command(exe, "-e", authHelperJS)
+	cmd := exec.Command(exe, args...)
 	cmd.Env = env
 	hideWindow(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -172,58 +177,61 @@ func runAuthHelperWithTimeout(exe string, request map[string]any, limit float64)
 		return nil, newAuthError("RUNTIME_UNAVAILABLE", "")
 	}
 
-	outC := make(chan []byte, 1)
-	errC := make(chan []byte, 1)
-	writeC := make(chan error, 1)
+	// 增量读取 stdout：只要收到第一个完整 JSON 回复就结束等待，不等管道 EOF，
+	// 也不依赖子进程退出码。旧版客户端执行完会自行退出并关闭 stdout，新版
+	// （Electron 37+ 的 5.13.x）写完回复后进程不退出、stdout 也不关闭——
+	// 若沿用 io.ReadAll 等 EOF，会把已经拿到的正确回复误判成超时。
+	replyC := make(chan []byte, 1)
 	go func() {
-		b, _ := io.ReadAll(io.LimitReader(stdout, authOutputLimit+1))
-		outC <- b
+		var buf bytes.Buffer
+		chunk := make([]byte, 8192)
+		for {
+			n, readErr := stdout.Read(chunk)
+			if n > 0 {
+				buf.Write(chunk[:n])
+				if raw, ok := firstJSONReply(buf.Bytes()); ok {
+					replyC <- raw
+					return
+				}
+				if buf.Len() > authOutputLimit {
+					return
+				}
+			}
+			if readErr != nil {
+				return
+			}
+		}
 	}()
+	// stderr 仅排空，避免子进程因管道写满而阻塞；内容不参与判定。
 	go func() {
-		b, _ := io.ReadAll(io.LimitReader(stderr, 8193))
-		errC <- b
+		chunk := make([]byte, 4096)
+		total := 0
+		for {
+			n, readErr := stderr.Read(chunk)
+			total += n
+			if readErr != nil || total > 8192 {
+				return
+			}
+		}
 	}()
 	go func() {
 		_, e := stdin.Write(data)
 		_ = stdin.Close()
-		writeC <- e
+		_ = e
 	}()
 
-	var outB, errB []byte
-	var writeErr error
-	allDone := make(chan struct{})
-	go func() {
-		outB = <-outC
-		errB = <-errC
-		writeErr = <-writeC
-		close(allDone)
-	}()
+	var raw []byte
+	timer := time.NewTimer(time.Duration(timeout * float64(time.Second)))
 	select {
-	case <-allDone:
-	case <-time.After(time.Duration(timeout * float64(time.Second))):
-		_ = cmd.Process.Kill()
-		select {
-		case <-allDone:
-		case <-time.After(2 * time.Second):
-		}
-		_ = cmd.Wait()
+	case raw = <-replyC:
+		timer.Stop()
+	case <-timer.C:
+		reapHelper(cmd)
 		return nil, newAuthError("HELPER_TIMEOUT", "")
 	}
+	reapHelper(cmd)
 
-	waitErr := cmd.Wait()
-	if len(outB) > authOutputLimit || len(errB) > 8192 || writeErr != nil {
-		return nil, newAuthError("HELPER_PROTOCOL", "")
-	}
-	exitCode := 0
-	if waitErr != nil {
-		exitErr, ok := waitErr.(*exec.ExitError)
-		if !ok {
-			return nil, newAuthError("RUNTIME_UNAVAILABLE", "")
-		}
-		exitCode = exitErr.ExitCode()
-	}
-
-	parsed, err := decodeJSON(outB)
+	parsed, err := decodeJSON(raw)
 	if err != nil {
 		return nil, newAuthError("HELPER_PROTOCOL", "")
 	}
@@ -234,7 +242,9 @@ func runAuthHelperWithTimeout(exe string, request map[string]any, limit float64)
 	if version, ok := jsonInteger(reply["version"]); !ok || version != 1 {
 		return nil, newAuthError("HELPER_PROTOCOL", "")
 	}
-	if okValue, isBool := reply["ok"].(bool); isBool && !okValue && exitCode == 1 {
+	// 以回复内容为准，不再看退出码：新版运行时会被主动结束，没有正常退出码。
+	// 旧版运行时回复一致，判定结果不变。
+	if okValue, isBool := reply["ok"].(bool); isBool && !okValue {
 		reason, _ := reply["reason"].(string)
 		if _, known := authReasons[reason]; known {
 			return nil, newAuthError(reason, "")
@@ -242,7 +252,7 @@ func runAuthHelperWithTimeout(exe string, request map[string]any, limit float64)
 		return nil, newAuthError("HELPER_PROTOCOL", "")
 	}
 	okValue, isBool := reply["ok"].(bool)
-	if !isBool || !okValue || exitCode != 0 {
+	if !isBool || !okValue {
 		return nil, newAuthError("HELPER_PROTOCOL", "")
 	}
 
@@ -264,6 +274,46 @@ func runAuthHelperWithTimeout(exe string, request map[string]any, limit float64)
 		return nil, newAuthError("HELPER_PROTOCOL", "")
 	}
 	return reply, nil
+}
+
+// firstJSONReply 从累积的 stdout 字节里找出第一个完整 JSON 对象。
+// 运行时可能先输出非 JSON 的启动日志，也可能分多次写到管道，因此逐字节
+// 跳过前缀、只解析能构成合法对象的片段；没凑齐就返回 false 继续读取。
+func firstJSONReply(buf []byte) ([]byte, bool) {
+	for i := 0; i < len(buf); i++ {
+		if buf[i] != '{' {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(buf[i:]))
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			continue // 尚未凑齐或被前缀干扰，试下一个 '{'
+		}
+		var probe map[string]any
+		if err := json.Unmarshal(raw, &probe); err == nil {
+			return raw, true
+		}
+	}
+	return nil, false
+}
+
+// reapHelper 主动结束 helper 子进程并回收资源，等待有上限，避免进程不退出
+// （新版 Electron 写完回复后常驻）拖住主流程。旧版进程通常已自行退出，
+// Kill 返回错误也无妨。
+func reapHelper(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Kill()
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 // 客户端升级后目录结构可能变化（例如启动器与 Electron 主程序分离），

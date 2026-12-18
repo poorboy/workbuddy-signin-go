@@ -2,9 +2,11 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 模拟 5.12+ 版本化安装：根目录是启动器，真正运行时在 versions/<ver> 下。
@@ -200,5 +202,55 @@ func TestLauncherDemotedNotDropped(t *testing.T) {
 func TestHelperAttemptTimeoutUnchanged(t *testing.T) {
 	if helperAttemptTimeout != authHelperTimeout {
 		t.Fatalf("单候选超时被改动: %v vs %v", helperAttemptTimeout, authHelperTimeout)
+	}
+}
+
+// 模拟新版 Electron 运行时：写出合法 probe 回复后进程常驻不退出、stdout 不关闭。
+// 旧实现用 io.ReadAll 等 EOF 会把正确回复误判成 HELPER_TIMEOUT；新实现增量解析，
+// 应在拿到第一个完整 JSON 后立即成功。这条用例锁定该回归。
+func TestHelperRepliesWithoutExiting(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本机没有 node，跳过")
+	}
+	script := `let b='';process.stdin.on('data',d=>b+=d);process.stdin.on('end',()=>{
+		process.stdout.write(JSON.stringify({version:1,ok:true,electron:'37.10.3'}));
+		setInterval(()=>{},1000); // 写完不退出，模拟 Electron 37+ 行为
+	});`
+	startBudget("auto")
+	begin := time.Now()
+	reply, e := runHelperWithArgs(node, []string{"-e", script}, map[string]any{"operation": "probe"}, 5)
+	if e != nil {
+		t.Fatalf("写完不退出的运行时应被判定成功，实际: %v", e)
+	}
+	electron, _ := reply["electron"].(string)
+	if electron != "37.10.3" {
+		t.Fatalf("reply 内容异常: %v", reply)
+	}
+	if time.Since(begin) > 3*time.Second {
+		t.Fatalf("不应等到超时才返回，耗时 %s", time.Since(begin))
+	}
+}
+
+// 纯函数：stdout 前置日志噪声 + 分片/未凑齐时的解析行为。
+func TestFirstJSONReply(t *testing.T) {
+	for _, tc := range []struct {
+		buf  string
+		want string
+		ok   bool
+	}{
+		{`{"version":1,"ok":true}`, `{"version":1,"ok":true}`, true},
+		{`activation-log noise {"version":1,"ok":true}` + "\n", `{"version":1,"ok":true}`, true},
+		{`{"version":1,`, "", false}, // 尚未凑齐
+		{"noise {bad} {\"version\":1}", `{"version":1}`, true},
+		{"no json at all", "", false},
+	} {
+		raw, ok := firstJSONReply([]byte(tc.buf))
+		if ok != tc.ok {
+			t.Fatalf("firstJSONReply(%q) ok=%v want=%v", tc.buf, ok, tc.ok)
+		}
+		if ok && strings.TrimSpace(string(raw)) != tc.want {
+			t.Fatalf("firstJSONReply(%q) = %q want %q", tc.buf, raw, tc.want)
+		}
 	}
 }
