@@ -134,13 +134,13 @@ workbuddy-signin.exe --no-pause status
 
 | 平台 | 架构 | 压缩包 |
 | --- | --- | --- |
-| Windows | x64 | `workbuddy-signin-v0.1.0-windows-amd64.zip` |
-| Windows | ARM64 | `workbuddy-signin-v0.1.0-windows-arm64.zip` |
-| macOS | Intel | `workbuddy-signin-v0.1.0-darwin-amd64.tar.gz` |
-| macOS | Apple Silicon | `workbuddy-signin-v0.1.0-darwin-arm64.tar.gz` |
-| Linux | x64 | `workbuddy-signin-v0.1.0-linux-amd64.tar.gz` |
-| Linux | ARM64 | `workbuddy-signin-v0.1.0-linux-arm64.tar.gz` |
-| Linux | ARMv7 | `workbuddy-signin-v0.1.0-linux-armv7.tar.gz` |
+| Windows | x64 | `workbuddy-signin-v0.2.1-windows-amd64.zip` |
+| Windows | ARM64 | `workbuddy-signin-v0.2.1-windows-arm64.zip` |
+| macOS | Intel | `workbuddy-signin-v0.2.1-darwin-amd64.tar.gz` |
+| macOS | Apple Silicon | `workbuddy-signin-v0.2.1-darwin-arm64.tar.gz` |
+| Linux | x64 | `workbuddy-signin-v0.2.1-linux-amd64.tar.gz` |
+| Linux | ARM64 | `workbuddy-signin-v0.2.1-linux-arm64.tar.gz` |
+| Linux | ARMv7 | `workbuddy-signin-v0.2.1-linux-armv7.tar.gz` |
 
 macOS / Linux 解压后如无执行权限，先 `chmod +x workbuddy-signin`。所有产物均为 `CGO_ENABLED=0` 静态编译，未做 UPX 压缩（避免跨平台兼容性和杀软误报），体积约 5.6–6.4 MB。
 
@@ -166,7 +166,7 @@ go build -trimpath -buildvcs=false -ldflags="-s -w" -o workbuddy-signin.exe .
 发布全部平台（交叉编译 + 打包 + 校验和）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\src\build-release.ps1 -Version v0.1.0
+powershell -ExecutionPolicy Bypass -File .\src\build-release.ps1 -Version v0.2.1
 ```
 
 产物写入 `dist\`：`bin\` 下是原始可执行文件，根目录是按平台打包的 `.zip` / `.tar.gz`、`SHA256SUMS.txt` 和 `BUILD-INFO.txt`。`dist/` 已在 `.gitignore` 中忽略，发布时作为 Release 附件上传即可。
